@@ -15,7 +15,7 @@
     modalSelectProducto,
     loadingState,
     listProductos,
-    valorFactura,
+    valorVenta: valorFactura,
     agregarAndValidarStock,
     formatearNumero,
     getSubtotalByProduct,
@@ -23,7 +23,8 @@
     normalizarCampo,
     sucursal_selected,
     iva_selected,
-    quitarArticulo
+    quitarArticulo,
+    redondear
   } = useProduct();
 
   let optionsClients = []
@@ -101,12 +102,10 @@
       nombre_proforma.value        = data.name_proforma
 
       data.invoiceToProduct.forEach(product => {
-        product.product_id.cantidad = product.cantidad;
         product.product_id.descuento = parseFloat(product.descuento);
-        product.product_id.v_total = product.v_total;
-        product.product_id.pvp = parseFloat(product.v_total) / parseInt(product.cantidad);
+        product.product_id.pvp = redondear( parseFloat(product.v_total) / parseInt(product.cantidad) );
 
-        agregarAndValidarStock( product.product_id, 'proforma' )
+        agregarAndValidarStock( product.product_id, 'proforma', product.cantidad )
       });
     }
   }
@@ -677,7 +676,7 @@
                   <td><b>SUBTOTAL:</b></td>
                   <td style="width: 50px;" class="text-subtitle1 text-weight-regular">
                     ${{
-                      formatearNumero(valorFactura.subtotal - valorFactura.descuento).toFixed(2)
+                      (valorFactura.subtotal - valorFactura.descuento).toFixed(2)
                     }}
                   </td>
                 </tr>

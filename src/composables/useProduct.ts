@@ -30,7 +30,12 @@ export const useProduct = () => {
   const iva_selected = ref(0);
   const { api, mostrarNotify, claim } = useHelpers();
 
-  const agregarAndValidarStock = ( data: any, modulo: string ) => {
+  /**
+   * Agrega un producto con la cantidad inicial del módulo. `cantidadGuardada` es
+   * solo para las líneas de una proforma que se vuelve a abrir: no se toma de
+   * `data` porque un producto quitado y vuelto a agregar conservaría la anterior.
+   */
+  const agregarAndValidarStock = ( data: any, modulo: string, cantidadGuardada?: number ) => {
     //VERIFICAR SI YA SE AGREGO ESTE ARTICULO
     const resultado = rows.value.some( (row: any) => row.id == data.id )
     if ( !resultado ) {
@@ -53,7 +58,11 @@ export const useProduct = () => {
 
       rows.value.unshift( data );
 
-      if (data.tipo == 'Servicio') getSubtotalByProduct( data, 'ventas' )
+      if (cantidadGuardada) {
+        data.cantidad = cantidadGuardada;
+        recalcularLinea( data );
+      }
+      else if (data.tipo == 'Servicio') getSubtotalByProduct( data, 'ventas' )
     }
     else
       mostrarNotify('warning', 'Ya fue agregado este producto/servicio');
@@ -123,23 +132,81 @@ export const useProduct = () => {
   }
 
   /**
-   * ICE de una línea. Réplica exacta del cálculo del microservicio
-   * (utils/facturacion-utils.ts): con `tarifa` es un porcentaje sobre el
-   * subtotal de la línea, y con `valor` es un monto fijo por unidad.
-   *
-   * Tiene que coincidir al centavo: si acá se calculara distinto, el operador
-   * vería un total y el SRI recibiría otro.
+   * ICE de una línea: con `tarifa` es un porcentaje sobre `valorLinea` y con
+   * `valor`, un monto fijo por unidad. En ventas y proformas `valorLinea` es el
+   * valor con descuento (ver `valorVenta`).
    */
-  const calcularIceLinea = ( row: any, subtotalLinea: number ) => {
+  const calcularIceLinea = ( row: any, valorLinea: number ) => {
     const valorIce = Number( row.valor_ice ?? 0 );
 
     if ( !row.ice || !row.tipo_ice || valorIce <= 0 ) return 0;
 
     return row.ice === 'tarifa'
-      ? Math.round( subtotalLinea * valorIce ) / 100
+      ? Math.round( valorLinea * valorIce ) / 100
       : Math.round( valorIce * ( parseInt( row.cantidad ) || 0 ) * 100 ) / 100;
   }
 
+  // Misma regla que usa el backend al emitir: manda la tarifa del producto y, si
+  // todavía no la tiene, el porcentaje global del comprobante.
+  const tasaIvaLinea = ( row: any ) => Number( row.impuesto ) > 0
+    ? Number( row.impuesto )
+    : ( row.aplicaIva ? iva_selected.value : 0 );
+
+  /** Redondea a 2 decimales (u otros), como el microservicio. */
+  const redondear = ( valor: number, decimales = 2 ) => {
+    const factor = 10 ** decimales;
+
+    return Math.round( valor * factor ) / factor;
+  }
+
+  /**
+   * Totales de ventas y proformas. Réplica exacta del cálculo del microservicio
+   * (comprobantes/calculo-detalle.ts), también en el orden de las operaciones:
+   * el ICE va sobre el valor con descuento, el total suma las líneas sin
+   * redondear y se redondea una sola vez, y el IVA se redondea por tarifa.
+   *
+   * Tiene que coincidir al centavo: si no, el operador vería un total y el SRI
+   * recibiría otro. El total puede diferir en 1 centavo de la suma de los demás
+   * valores, igual que en el XML autorizado.
+   */
+  const valorVenta = computed(() => {
+    const ivaPorTarifa: Record<string, number> = {};
+    let subtotal = 0, descuento = 0, ice = 0, sinImpuestos = 0, impuestos = 0;
+
+    rows.value.forEach( (row: any) => {
+      const totalLinea = ( parseInt(row.cantidad) || 0 ) * ( parseFloat(row.pvp) || 0 );
+
+      const descuentoLinea = Number(
+        Math.min( Math.max( parseFloat(row.descuento) || 0, 0 ), totalLinea ).toFixed(2)
+      );
+
+      const tasaIva  = tasaIvaLinea( row );
+      const iceLinea = calcularIceLinea( row, totalLinea - descuentoLinea );
+      const base     = ( totalLinea - descuentoLinea ) + iceLinea;
+      const ivaLinea = ( base * tasaIva ) / 100;
+
+      subtotal  += totalLinea;
+      descuento += descuentoLinea;
+      ice       += iceLinea;
+
+      sinImpuestos += base - iceLinea;
+      impuestos    += ivaLinea + iceLinea;
+
+      ivaPorTarifa[tasaIva] = ( ivaPorTarifa[tasaIva] ?? 0 ) + redondear( ivaLinea, 3 );
+    })
+
+    const iva = Object.values( ivaPorTarifa ).reduce( ( suma, valor ) => suma + redondear( valor ), 0 );
+
+    return {
+      subtotal:  redondear( subtotal ),
+      iva:       redondear( iva ),
+      ice:       redondear( ice ),
+      descuento: redondear( descuento ),
+      total:     redondear( sinImpuestos + impuestos )
+    }
+  })
+
+  /** Totales de las compras. Las ventas y proformas usan `valorVenta`. */
   const valorFactura = computed(() => {
     let subtotal = 0, iva = 0, ice = 0, descuento = 0, total = 0;
 
@@ -154,13 +221,7 @@ export const useProduct = () => {
 
       descuento += descuentoLinea;
 
-      // Misma regla que usa el backend al emitir: manda la tarifa del producto
-      // y, si todavía no la tiene, el porcentaje global del comprobante. Así el
-      // total en pantalla coincide con el del comprobante.
-      const tasaIva = Number( row.impuesto ) > 0
-        ? Number( row.impuesto )
-        : ( row.aplicaIva ? iva_selected.value : 0 );
-
+      const tasaIva  = tasaIvaLinea( row );
       const iceLinea = calcularIceLinea( row, subtotalLinea );
 
       // El ICE entra en la base del IVA: el SRI grava sobre (subtotal - desc + ICE).
@@ -191,13 +252,16 @@ export const useProduct = () => {
 
     row.v_total = modulo == 'compras'
       ? cantidad * (parseFloat(row.precio_compra) || 0)
-      : formatearNumero( cantidad * (parseFloat(row.pvp) || 0) );
+      : redondear( cantidad * (parseFloat(row.pvp) || 0) );
   }
 
   /** Al salir del campo se deja el número limpio y se recalcula. */
   const normalizarCampo = ( row: any, campo: string, modulo: string = 'ventas' ) => {
     const numero = parseFloat(row[campo]);
     row[campo] = isNaN(numero) || numero < 0 ? 0 : formatearNumero(numero);
+
+    // Las ventas se guardan con cantidades enteras.
+    if ( campo == 'cantidad' && modulo != 'compras' ) row.cantidad = Math.trunc( row.cantidad );
 
     recalcularLinea( row, modulo );
   }
@@ -206,7 +270,7 @@ export const useProduct = () => {
     if ( modulo == 'compras' )
       row.v_total = ( parseInt(row.cantidad) * parseFloat(( Math.floor( row.precio_compra * 100) / 100).toString()))
     else
-      row.v_total = formatearNumero(parseInt(row.cantidad) * parseFloat(row.pvp))
+      row.v_total = redondear(parseInt(row.cantidad) * parseFloat(row.pvp))
 
     row.pvp = formatearNumero(row.pvp)
   }
@@ -242,7 +306,9 @@ export const useProduct = () => {
     recalcularLinea,
     normalizarCampo,
     quitarArticulo,
+    redondear,
     valorFactura,
+    valorVenta,
     rows
   }
 }

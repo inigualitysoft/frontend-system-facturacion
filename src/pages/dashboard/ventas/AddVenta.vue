@@ -15,9 +15,8 @@
     modalSelectProducto,
     loadingState,
     listProductos,
-    valorFactura,
+    valorVenta: valorFactura,
     agregarAndValidarStock,
-    formatearNumero,
     getSubtotalByProduct,
     recalcularLinea,
     normalizarCampo,
@@ -638,7 +637,7 @@
                   <td><b>SUBTOTAL:</b></td>
                   <td style="width: 50px;" class="text-subtitle1 text-weight-regular">
                     ${{
-                      formatearNumero(valorFactura.subtotal - valorFactura.descuento).toFixed(2)
+                      (valorFactura.subtotal - valorFactura.descuento).toFixed(2)
                     }}
                   </td>
                 </tr>
